@@ -1,4 +1,4 @@
-import { supabase, setCors } from "./_lib/supabase.js";
+import { supabase, isAdminRequest, setCors } from "../lib/supabase.js";
 
 export default async function handler(req, res) {
   setCors(res);
