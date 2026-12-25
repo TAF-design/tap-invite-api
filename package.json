@@ -1,13 +1,8 @@
 {
   "name": "tap-invite-api",
   "private": true,
-  "scripts": {
-    "build": "next build",
-    "start": "next start"
-  },
+  "type": "module",
   "dependencies": {
-    "next": "latest",
-    "react": "latest",
-    "react-dom": "latest"
+    "@supabase/supabase-js": "^2.45.0"
   }
 }
