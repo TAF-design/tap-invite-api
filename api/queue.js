@@ -1,31 +1,45 @@
-import { supabase, setCors } from "./_lib/supabase.js";
+import { supabase, isAdminRequest, setCors } from "./_lib/supabase.js";
 
 export default async function handler(req, res) {
   setCors(res);
   if (req.method === "OPTIONS") return res.status(200).end();
-  if (req.method !== "POST") return res.status(405).end();
 
-  const b = req.body || {};
-  const kind = b.kind === "wd" ? "wd" : "dep";
-  const amount = Math.floor(Number(b.amount) || 0);
-  const userKey = String(b.userKey || "").trim();
-  if (!userKey || amount < 1000) return res.status(400).json({ error: "Data tidak valid" });
+  if (req.method === "GET") {
+    const { data, error } = await supabase
+      .from("deposit_withdraw_queue")
+      .select("id,user_key,kind,amount,method,ref,dest,status,note,created_at")
+      .order("created_at", { ascending: false })
+      .limit(150);
+    if (error) return res.status(500).json({ error: error.message });
 
-  if (kind === "wd") {
-    const { data: pl } = await supabase.from("players").select("cash").eq("user_key", userKey).single();
-    if (!pl || Number(pl.cash) < amount) return res.status(400).json({ error: "Saldo tidak cukup" });
+    const queue = (data || []).map((r) => ({
+      id: r.id,
+      status: r.status,
+      payload: {
+        kind: r.kind,
+        userKey: r.user_key,
+        user: r.user_key.replace(/^wa_/, ""),
+        amount: r.amount,
+        method: r.method,
+        ref: r.ref,
+        dest: r.dest,
+        note: r.note
+      }
+    }));
+    return res.json({ queue });
   }
 
-  const { data, error } = await supabase.from("deposit_withdraw_queue").insert({
-    user_key: userKey,
-    kind,
-    amount,
-    method: String(b.method || "QRIS").slice(0, 30),
-    ref: String(b.ref || "").slice(0, 80),
-    dest: String(b.dest || "").slice(0, 80),
-    status: "pending"
-  }).select().single();
+  if (req.method === "POST") {
+    if (!isAdminRequest(req)) return res.status(401).json({ error: "Unauthorized" });
+    const { action, id, note } = req.body || {};
+    const { data, error } = await supabase.rpc("review_queue_item", {
+      p_id: id,
+      p_action: action,
+      p_note: String(note || "").slice(0, 120)
+    });
+    if (error) return res.status(400).json({ error: error.message });
+    return res.json({ ok: true, status: data });
+  }
 
-  if (error) return res.status(500).json({ error: error.message });
-  return res.json({ ok: true, item: data });
+  return res.status(405).end();
 }
