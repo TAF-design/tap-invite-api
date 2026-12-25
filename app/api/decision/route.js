@@ -1,96 +1,44 @@
-import { getSupabaseConfig, jsonWithCors, optionsCors } from '@/lib/supabase';
+import { NextResponse } from "next/server";
+import { createClient } from "@supabase/supabase-js";
 
-export async function OPTIONS() {
-  return optionsCors();
+const supabase = createClient(
+  process.env.SUPABASE_URL,
+  process.env.SUPABASE_SERVICE_ROLE_KEY
+);
+
+function corsHeaders() {
+  return {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "DELETE,OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type,x-admin-pin"
+  };
 }
 
-export async function POST(request) {
-  try {
-    const adminPin = process.env.ADMIN_PIN;
-    const providedPin = request.headers.get('x-admin-pin');
-
-    if (adminPin && providedPin !== adminPin) {
-      return jsonWithCors({ error: 'Unauthorized: invalid admin PIN' }, 401);
-    }
-
-    const body = await request.json();
-    const { id, status, note } = body || {};
-
-    if (!id || !status) {
-      return jsonWithCors({ error: 'id and status are required' }, 400);
-    }
-
-    const { url, headers } = getSupabaseConfig();
-    const encodedId = encodeURIComponent(id);
-
-    const getRes = await fetch(`${url}/rest/v1/queue?id=eq.${encodedId}&select=payload`, {
-      method: 'GET',
-      headers,
-    });
-    const existingRows = await getRes.json().catch(function () { return []; });
-    const prevPayload =
-      Array.isArray(existingRows) && existingRows[0] && typeof existingRows[0].payload === 'object'
-        ? existingRows[0].payload
-        : {};
-
-    const nextPayload = Object.assign({}, prevPayload);
-    delete nextPayload.uiStatus;
-    if (note !== undefined) nextPayload.note = note;
-
-    const response = await fetch(`${url}/rest/v1/queue?id=eq.${encodedId}`, {
-      method: 'PATCH',
-      headers,
-      body: JSON.stringify({
-        status,
-        payload: nextPayload,
-      }),
-    });
-
-    const data = await response.json();
-    if (!response.ok) {
-      return jsonWithCors({ error: data }, response.status);
-    }
-
-    return jsonWithCors({ decision: data?.[0] ?? null }, 200);
-  } catch (err) {
-    return jsonWithCors({ error: err.message }, 500);
-  }
+export async function OPTIONS() {
+  return new NextResponse(null, { status: 200, headers: corsHeaders() });
 }
 
 export async function DELETE(request) {
+  const pin = request.headers.get("x-admin-pin");
+  if (!process.env.ADMIN_PIN || pin !== process.env.ADMIN_PIN) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401, headers: corsHeaders() });
+  }
+
   try {
-    const adminPin = process.env.ADMIN_PIN;
-    const providedPin = request.headers.get('x-admin-pin');
-
-    if (adminPin && providedPin !== adminPin) {
-      return jsonWithCors({ error: 'Unauthorized: invalid admin PIN' }, 401);
-    }
-
     const { searchParams } = new URL(request.url);
-    const id = searchParams.get('id');
-    const clearDone = searchParams.get('clearDone') === '1';
-
-    const { url, headers } = getSupabaseConfig();
-    let endpoint = `${url}/rest/v1/queue?status=neq.pending`;
-
-    if (id) {
-      endpoint = `${url}/rest/v1/queue?id=eq.${encodeURIComponent(id)}`;
-    } else if (!clearDone) {
-      return jsonWithCors({ error: 'id or clearDone=1 is required' }, 400);
+    if (searchParams.get("clearDone") === "1") {
+      const { error } = await supabase.from("queue").delete().in("status", ["approved", "rejected"]);
+      if (error) {
+        return NextResponse.json({ error: error.message }, { status: 500, headers: corsHeaders() });
+      }
+      return NextResponse.json({ ok: true }, { headers: corsHeaders() });
     }
 
-    const response = await fetch(endpoint, {
-      method: 'DELETE',
-      headers,
-    });
-
-    if (!response.ok) {
-      const data = await response.json().catch(function () { return {}; });
-      return jsonWithCors({ error: data }, response.status);
-    }
-
-    return jsonWithCors({ deleted: true }, 200);
+    return NextResponse.json({ error: "Bad request" }, { status: 400, headers: corsHeaders() });
   } catch (err) {
-    return jsonWithCors({ error: err.message }, 500);
+    return NextResponse.json(
+      { error: err?.message || "Server error" },
+      { status: 500, headers: corsHeaders() }
+    );
   }
 }
