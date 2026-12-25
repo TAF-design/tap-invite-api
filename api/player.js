@@ -1,4 +1,4 @@
-import { supabase, isAdminRequest, setCors } from "./_lib/supabase.js";
+import { supabase, isAdminRequest, setCors } from "../lib/supabase.js";
 
 function normWa(raw = "") {
   let d = String(raw).replace(/\D/g, "");
