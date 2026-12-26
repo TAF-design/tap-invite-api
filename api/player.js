@@ -1,5 +1,8 @@
 import { supabase, isAdminRequest, setCors, normUserKey } from "../lib/supabase.js";
 
+const MAX_OP_CASH_DELTA = 50000000;
+const MAX_OP_COINS_DELTA = 5000000;
+
 export default async function handler(req, res) {
   setCors(res);
   if (req.method === "OPTIONS") return res.status(200).end();
@@ -66,7 +69,7 @@ export default async function handler(req, res) {
     if (action === "sync_wallet") {
       const userKey = normUserKey(body.userKey);
       if (!userKey) return res.status(400).json({ error: "Missing userKey" });
-      const ops = Array.isArray(body.ops) ? body.ops : [];
+      const ops = Array.isArray(body.ops) ? body.ops.slice(0, 50) : [];
 
       const { data: pl } = await supabase
         .from("players")
@@ -79,35 +82,52 @@ export default async function handler(req, res) {
       let refGame = Number((pl && pl.ref_game_bonus) || 0);
       let refAd = Number((pl && pl.ref_ad_bonus) || 0);
       let refPyr = Number((pl && pl.ref_pyramid_bonus) || 0);
+      let appliedAny = false;
 
       for (const op of ops) {
         if (!op || !op.txId) continue;
+        const txId = String(op.txId).slice(0, 100);
         const { data: seen } = await supabase
           .from("wallet_tx_log")
           .select("tx_id")
-          .eq("tx_id", String(op.txId))
+          .eq("tx_id", txId)
           .maybeSingle();
         if (seen) continue;
 
+        const reason = String(op.reason || op.source || "sync");
+        let appliedCashDelta = 0;
+        let appliedCoinsDelta = 0;
+
         if (op.inviterRefCode) {
-          const bonus = Math.max(0, Math.floor(Number(op.bonusCash) || 0));
+          const bonus = Math.max(0, Math.min(MAX_OP_CASH_DELTA, Math.floor(Number(op.bonusCash) || 0)));
           if (op.source === "game") refGame += bonus;
           else if (op.source === "ad") refAd += bonus;
           else refPyr += bonus;
+          appliedCashDelta = bonus;
+        } else if (reason === "withdraw_request") {
+          // Saldo WD sudah dipotong secara atomik di /api/deposit
+          appliedCashDelta = 0;
         } else {
-          const cDelta = Math.floor(Number(op.cashDelta) || 0);
-          const kDelta = Math.floor(Number(op.coinsDelta) || 0);
-          if (cash + cDelta >= 0) cash += cDelta;
-          if (coins + kDelta >= 0) coins += kDelta;
+          const cDelta = Math.max(-MAX_OP_CASH_DELTA, Math.min(MAX_OP_CASH_DELTA, Math.floor(Number(op.cashDelta) || 0)));
+          const kDelta = Math.max(-MAX_OP_COINS_DELTA, Math.min(MAX_OP_COINS_DELTA, Math.floor(Number(op.coinsDelta) || 0)));
+          if (cash + cDelta >= 0) {
+            cash += cDelta;
+            appliedCashDelta = cDelta;
+          }
+          if (coins + kDelta >= 0) {
+            coins += kDelta;
+            appliedCoinsDelta = kDelta;
+          }
         }
 
-        await supabase.from("wallet_tx_log").insert({
-          tx_id: String(op.txId),
+        const { error: logErr } = await supabase.from("wallet_tx_log").insert({
+          tx_id: txId,
           user_key: userKey,
-          cash_delta: Number(op.cashDelta || op.bonusCash || 0),
-          coins_delta: Number(op.coinsDelta || 0),
-          reason: String(op.reason || op.source || "sync")
+          cash_delta: appliedCashDelta,
+          coins_delta: appliedCoinsDelta,
+          reason
         });
+        if (!logErr) appliedAny = true;
       }
 
       const { data: updated, error } = await supabase
@@ -121,7 +141,7 @@ export default async function handler(req, res) {
           ref_game_bonus: refGame,
           ref_ad_bonus: refAd,
           ref_pyramid_bonus: refPyr,
-          wallet_version: Number((pl && pl.wallet_version) || 0) + 1,
+          wallet_version: Number((pl && pl.wallet_version) || 0) + (appliedAny ? 1 : 0),
           updated_at: new Date().toISOString()
         }, { onConflict: "user_key" })
         .select()
