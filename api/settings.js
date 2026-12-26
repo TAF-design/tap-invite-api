@@ -1,93 +1,55 @@
-import { supabase, isAdminRequest, setCors } from "../lib/supabase.js";
+import { NextResponse } from 'next/server';
+import { getSupabaseAdmin } from '@/lib/supabase';
 
-export default async function handler(req, res) {
-  setCors(res);
-  if (req.method === "OPTIONS") return res.status(200).end();
+export async function GET() {
+  try {
+    const supabaseAdmin = getSupabaseAdmin();
+    const { data, error } = await supabaseAdmin
+      .from('game_settings')
+      .select('id, maintenance, min_deposit, max_deposit, house_edge, updated_at')
+      .eq('id', 1)
+      .single();
 
-  if (req.method === "GET") {
-    const { data, error } = await supabase
-      .from("admin_settings")
-      .select("*")
-      .eq("id", 1)
-      .maybeSingle();
-    if (error) return res.status(500).json({ error: error.message });
-    return res.status(200).json({ ok: true, settings: data || {} });
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+
+    return NextResponse.json({ settings: data });
+  } catch (err) {
+    return NextResponse.json({ error: err.message }, { status: 500 });
   }
+}
 
-  if (req.method === "POST") {
-    if (!isAdminRequest(req)) return res.status(401).json({ error: "Unauthorized" });
-    const s = (req.body && req.body.settings) || {};
+export async function PATCH(req) {
+  try {
+    const adminKey = req.headers.get('x-admin-key');
+    if (!adminKey || adminKey !== process.env.ADMIN_API_KEY) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
 
-    const adCoinReward = Math.max(
-      1,
-      Math.min(1000000, Number(s.ad_coin_reward ?? s.adCoinReward ?? s.adReward ?? 250))
-    );
-    const coinRate100k = Math.max(
-      100,
-      Math.min(
-        1000000,
-        Number(
-          s.coin_rate_100k ??
-            s.coinRate100k ??
-            (s.coinRate100 != null ? Number(s.coinRate100) * 20 : 10000)
-        )
-      )
-    );
-
-    const row = {
-      id: 1,
-      banner: String(s.banner ?? ""),
-      qris_name: String(s.qris_name ?? s.qrisName ?? "GAMEPASS CANDY"),
-      qris_image: String(s.qris_image ?? s.qrisImage ?? ""),
-      rek: s.rek && typeof s.rek === "object" ? s.rek : {},
-      ad_reward: adCoinReward,
-      ad_coin_reward: adCoinReward,
-      coin_rate_100: Math.max(1, Math.round(coinRate100k / 20)),
-      coin_rate_100k: coinRate100k,
-      energy_regen_sec: Math.max(
-        5,
-        Math.min(86400, Number(s.energy_regen_sec ?? s.energyRegenSec ?? 900))
-      ),
-      daily_coin_cap: Math.max(
-        100,
-        Math.min(10000000, Number(s.daily_coin_cap ?? s.dailyCoinCap ?? 50000))
-      ),
-      daily_ad_cap: Math.max(
-        1,
-        Math.min(1000, Number(s.daily_ad_cap ?? s.dailyAdCap ?? 20))
-      ),
-      auto_open_sponsor: Boolean(s.auto_open_sponsor ?? s.autoOpenSponsor ?? false),
-      wr_card: Math.max(5, Math.min(95, Number(s.wr_card ?? s.wrCard ?? 50))),
-      wr_roul: Math.max(5, Math.min(95, Number(s.wr_roul ?? s.wrRoul ?? 48))),
-      wr_crash: Math.max(5, Math.min(95, Number(s.wr_crash ?? s.wrCrash ?? 45))),
-      high_mult_chance_pct: Math.max(
-        0,
-        Math.min(40, Number(s.high_mult_chance_pct ?? s.highMultChancePct ?? 6))
-      ),
-      max_mult: Math.max(2, Math.min(5000, Number(s.max_mult ?? s.maxMult ?? 5000))),
-      comm_game_pct: Math.max(0, Math.min(50, Number(s.comm_game_pct ?? s.commGamePct ?? 2))),
-      comm_ad_pct: Math.max(0, Math.min(50, Number(s.comm_ad_pct ?? s.commAdPct ?? 10))),
-      ref_signup_bonus: Math.max(
-        0,
-        Number(s.ref_signup_bonus ?? s.refSignupBonus ?? 0)
-      ),
-      pyramid_pct:
-        s.pyramid_pct && typeof s.pyramid_pct === "object"
-          ? s.pyramid_pct
-          : s.pyramidPct && typeof s.pyramidPct === "object"
-            ? s.pyramidPct
-            : { tier1: 10, tier2: 4, tier3: 1 },
-      updated_at: new Date().toISOString()
+    const body = await req.json();
+    const payload = {
+      ...(typeof body.maintenance === 'boolean' && { maintenance: body.maintenance }),
+      ...(typeof body.min_deposit === 'number' && { min_deposit: body.min_deposit }),
+      ...(typeof body.max_deposit === 'number' && { max_deposit: body.max_deposit }),
+      ...(typeof body.house_edge === 'number' && { house_edge: body.house_edge }),
+      updated_at: new Date().toISOString(),
     };
 
-    const { data, error } = await supabase
-      .from("admin_settings")
-      .upsert(row, { onConflict: "id" })
+    const supabaseAdmin = getSupabaseAdmin();
+    const { data, error } = await supabaseAdmin
+      .from('game_settings')
+      .update(payload)
+      .eq('id', 1)
       .select()
       .single();
-    if (error) return res.status(500).json({ error: error.message });
-    return res.status(200).json({ ok: true, settings: data });
-  }
 
-  return res.status(405).json({ error: "Method not allowed" });
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+
+    return NextResponse.json({ settings: data });
+  } catch (err) {
+    return NextResponse.json({ error: err.message }, { status: 500 });
+  }
 }
