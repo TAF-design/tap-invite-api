@@ -1,100 +1,68 @@
-import { supabase, isAdminRequest, setCors, normUserKey } from "../lib/supabase.js";
+import { NextResponse } from 'next/server';
+import { getSupabaseAdmin } from '@/lib/supabase';
 
-export default async function handler(req, res) {
-  setCors(res);
-  if (req.method === "OPTIONS") return res.status(200).end();
+export async function GET(req) {
+  try {
+    const { searchParams } = new URL(req.url);
+    const mode = searchParams.get('mode') || 'crash';
 
-  if (req.method === "GET") {
-    const { data, error } = await supabase
-      .from("tx_queue")
-      .select("*")
-      .order("created_at", { ascending: false })
-      .limit(200);
-    if (error) return res.status(500).json({ error: error.message });
-    return res.status(200).json({ ok: true, queue: data || [] });
-  }
+    const supabaseAdmin = getSupabaseAdmin();
+    const { data, error } = await supabaseAdmin
+      .from('match_queue')
+      .select('id, user_id, mode, bet_amount, status, created_at')
+      .eq('mode', mode)
+      .eq('status', 'waiting')
+      .order('created_at', { ascending: true })
+      .limit(50);
 
-  if (req.method === "POST") {
-    if (!isAdminRequest(req)) return res.status(401).json({ error: "Unauthorized" });
-    const { action, id, note } = req.body || {};
-    if (!id || (action !== "approve" && action !== "reject")) {
-      return res.status(400).json({ error: "Invalid action" });
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
-    const { data: row, error: fetchErr } = await supabase
-      .from("tx_queue")
-      .select("*")
-      .eq("id", id)
-      .single();
-    if (fetchErr || !row) return res.status(404).json({ error: "Queue item not found" });
+    return NextResponse.json({ queue: data, count: data.length });
+  } catch (err) {
+    return NextResponse.json({ error: err.message }, { status: 500 });
+  }
+}
 
-    const p = row.payload && typeof row.payload === "object" ? row.payload : {};
-    const userKey = normUserKey(p.userKey || p.user);
-    const amount = Math.max(0, Math.floor(Number(p.amount) || 0));
-    const nextStatus = action === "approve" ? "approved" : "rejected";
-    const nextPayload = Object.assign({}, p, { note: String(note || p.note || "") });
+export async function POST(req) {
+  try {
+    const { userId, mode = 'crash', betAmount } = await req.json();
+    const amount = Number(betAmount);
 
-    // Kunci transisi status hanya jika masih pending
-    const { data: updated, error: updErr } = await supabase
-      .from("tx_queue")
-      .update({
-        status: nextStatus,
-        payload: nextPayload,
-        settled_at: new Date().toISOString()
+    if (!userId || !Number.isFinite(amount) || amount <= 0) {
+      return NextResponse.json({ error: 'Data antrean tidak valid' }, { status: 400 });
+    }
+
+    const supabaseAdmin = getSupabaseAdmin();
+
+    // Potong saldo secara atomik lewat RPC di Postgres agar tidak race condition
+    const { data: rpcResult, error: rpcError } = await supabaseAdmin.rpc('reserve_bet_balance', {
+      p_user_id: userId,
+      p_amount: amount,
+    });
+
+    if (rpcError) {
+      return NextResponse.json({ error: rpcError.message }, { status: 400 });
+    }
+
+    const { data: entry, error } = await supabaseAdmin
+      .from('match_queue')
+      .insert({
+        user_id: userId,
+        mode,
+        bet_amount: amount,
+        status: 'waiting',
       })
-      .eq("id", id)
-      .eq("status", "pending")
       .select()
       .single();
 
-    if (updErr) return res.status(500).json({ error: updErr.message });
-    if (!updated) return res.status(409).json({ error: "Queue item already settled" });
-
-    if (userKey && amount > 0) {
-      const { data: pl } = await supabase
-        .from("players")
-        .select("cash, reward_cash, total_dep, total_wd, wallet_version")
-        .eq("user_key", userKey)
-        .maybeSingle();
-
-      if (pl) {
-        if (action === "approve" && p.kind === "dep") {
-          await supabase
-            .from("players")
-            .update({
-              cash: Number(pl.cash || 0) + amount,
-              total_dep: Number(pl.total_dep || 0) + amount,
-              wallet_version: Number(pl.wallet_version || 0) + 1,
-              updated_at: new Date().toISOString()
-            })
-            .eq("user_key", userKey);
-        } else if (action === "approve" && p.kind === "wd") {
-          await supabase
-            .from("players")
-            .update({
-              total_wd: Number(pl.total_wd || 0) + amount,
-              updated_at: new Date().toISOString()
-            })
-            .eq("user_key", userKey);
-        } else if (action === "reject" && p.kind === "wd") {
-          const nextReward =
-            pl.reward_cash != null ? Number(pl.reward_cash || 0) + amount : undefined;
-          const patch = {
-            cash: Number(pl.cash || 0) + amount,
-            wallet_version: Number(pl.wallet_version || 0) + 1,
-            updated_at: new Date().toISOString()
-          };
-          if (nextReward !== undefined) patch.reward_cash = nextReward;
-          await supabase
-            .from("players")
-            .update(patch)
-            .eq("user_key", userKey);
-        }
-      }
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
-    return res.status(200).json({ ok: true, item: updated });
+    return NextResponse.json({ queueEntry: entry, balance: rpcResult }, { status: 201 });
+  } catch (err) {
+    return NextResponse.json({ error: err.message }, { status: 500 });
   }
-
-  return res.status(405).json({ error: "Method not allowed" });
 }
