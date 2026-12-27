@@ -6,7 +6,7 @@ const ALLOWED_METHODS = ['QRIS', 'SEABANK', 'DANA', 'BCA', 'SHOPEEPAY'];
 export async function GET(req) {
   try {
     const { searchParams } = new URL(req.url);
-    const userId = searchParams.get('userId');
+    const userId = searchParams.get('userId') || searchParams.get('userKey');
 
     if (!userId) {
       return NextResponse.json({ error: 'userId wajib diisi' }, { status: 400 });
@@ -32,12 +32,13 @@ export async function GET(req) {
 
 export async function POST(req) {
   try {
-    const { userId, method, amount } = await req.json();
-    const normalizedMethod = String(method || '').toUpperCase();
-    const numericAmount = Number(amount);
+    const body = await req.json();
+    const userId = body.userId || body.userKey || body.user;
+    const normalizedMethod = String(body.method || '').toUpperCase();
+    const numericAmount = Number(body.amount);
 
     if (!userId || !ALLOWED_METHODS.includes(normalizedMethod)) {
-      return NextResponse.json({ error: 'Metode pembayaran tidak valid' }, { status: 400 });
+      return NextResponse.json({ error: 'Data user atau metode pembayaran tidak valid' }, { status: 400 });
     }
 
     if (!Number.isFinite(numericAmount) || numericAmount < 1000) {
